@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Getamesay\AuditTrail;
 
+use DateTimeImmutable;
 use InvalidArgumentException;
 use PDO;
 
@@ -25,6 +26,12 @@ final class AuditReader
     /**
      * Search audit records using supported filters.
      *
+     * Accepted date formats:
+     * - YYYY-MM-DD
+     * - YYYY-MM-DD HH:MM:SS
+     *
+     * A date-only "to" value includes the entire specified day.
+     *
      * @param array<string, string|int|null> $filters
      * @return array<int, array<string, mixed>>
      */
@@ -37,7 +44,8 @@ final class AuditReader
         $offset = max(0, $offset);
 
         foreach ($filters as $field => $value) {
-            if (!is_string($field) ||
+            if (
+                !is_string($field) ||
                 !in_array($field, self::ALLOWED_FILTERS, true)
             ) {
                 throw new InvalidArgumentException(
@@ -75,14 +83,37 @@ final class AuditReader
             }
         }
 
+        $from = null;
+        $to = null;
+
         if (isset($filters['from']) && $filters['from'] !== '') {
+            $from = $this->normalizeDate(
+                (string) $filters['from'],
+                false
+            );
+
             $where[] = 'created_at >= :from_date';
-            $params[':from_date'] = (string) $filters['from'];
+            $params[':from_date'] = $from;
         }
 
         if (isset($filters['to']) && $filters['to'] !== '') {
+            $to = $this->normalizeDate(
+                (string) $filters['to'],
+                true
+            );
+
             $where[] = 'created_at <= :to_date';
-            $params[':to_date'] = (string) $filters['to'];
+            $params[':to_date'] = $to;
+        }
+
+        if (
+            $from !== null &&
+            $to !== null &&
+            $from > $to
+        ) {
+            throw new InvalidArgumentException(
+                'The start date must not be later than the end date.'
+            );
         }
 
         $sql = 'SELECT id, event, description, actor_id, subject_type,
@@ -104,5 +135,70 @@ final class AuditReader
         $stmt->execute();
 
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Validate and normalize a date filter.
+     *
+     * Date-only values are expanded to the beginning or end
+     * of the specified day.
+     */
+    private function normalizeDate(
+        string $value,
+        bool $isEndDate
+    ): string {
+        $value = trim($value);
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
+            $date = DateTimeImmutable::createFromFormat(
+                '!Y-m-d',
+                $value
+            );
+
+            $errors = DateTimeImmutable::getLastErrors();
+
+            if (
+                $date === false ||
+                ($errors !== false &&
+                    ($errors['warning_count'] > 0 ||
+                     $errors['error_count'] > 0)) ||
+                $date->format('Y-m-d') !== $value
+            ) {
+                throw new InvalidArgumentException(
+                    "Invalid date filter: {$value}"
+                );
+            }
+
+            return $date->format(
+                $isEndDate ? 'Y-m-d 23:59:59' : 'Y-m-d 00:00:00'
+            );
+        }
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $value)) {
+            $date = DateTimeImmutable::createFromFormat(
+                '!Y-m-d H:i:s',
+                $value
+            );
+
+            $errors = DateTimeImmutable::getLastErrors();
+
+            if (
+                $date === false ||
+                ($errors !== false &&
+                    ($errors['warning_count'] > 0 ||
+                     $errors['error_count'] > 0)) ||
+                $date->format('Y-m-d H:i:s') !== $value
+            ) {
+                throw new InvalidArgumentException(
+                    "Invalid date-time filter: {$value}"
+                );
+            }
+
+            return $value;
+        }
+
+        throw new InvalidArgumentException(
+            "Unsupported date format: {$value}"
+        );
     }
 }

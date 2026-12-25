@@ -430,6 +430,156 @@ $tests['Audit reader invalid filters'] = static function () use ($pdo, $expectEx
 | Run all tests
 |--------------------------------------------------------------------------
 */
+/*
+|--------------------------------------------------------------------------
+| Test 15: Valid date range and full-day filtering
+|--------------------------------------------------------------------------
+*/
+$tests['Valid date range and full-day filtering'] = static function () use ($pdo, $check): void {
+    $stmt = $pdo->prepare(
+        'INSERT INTO audit_logs (event, created_at)
+         VALUES (:event, :created_at)'
+    );
+
+    $stmt->execute([
+        ':event' => 'date.full_day',
+        ':created_at' => '2026-12-25 12:30:00',
+    ]);
+
+    $reader = new AuditReader($pdo);
+
+    $results = $reader->search([
+        'event' => 'date.full_day',
+        'from' => '2026-12-25',
+        'to' => '2026-12-25',
+    ]);
+
+    $check(count($results) === 1, 'Date-only filters should include the entire day.');
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 16: Invalid calendar date
+|--------------------------------------------------------------------------
+*/
+$tests['Invalid calendar date rejection'] = static function () use ($pdo, $expectException): void {
+    $reader = new AuditReader($pdo);
+
+    $expectException(
+        static fn() => $reader->search(['from' => '2026-02-30']),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 17: Invalid date-time
+|--------------------------------------------------------------------------
+*/
+$tests['Invalid date-time rejection'] = static function () use ($pdo, $expectException): void {
+    $reader = new AuditReader($pdo);
+
+    $expectException(
+        static fn() => $reader->search(['from' => '2026-12-25 25:61:00']),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 18: Invalid date range
+|--------------------------------------------------------------------------
+*/
+$tests['Invalid date range rejection'] = static function () use ($pdo, $expectException): void {
+    $reader = new AuditReader($pdo);
+
+    $expectException(
+        static fn() => $reader->search([
+            'from' => '2026-12-26',
+            'to' => '2026-12-25',
+        ]),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 19: Unsupported date format
+|--------------------------------------------------------------------------
+*/
+$tests['Unsupported date format rejection'] = static function () use ($pdo, $expectException): void {
+    $reader = new AuditReader($pdo);
+
+    $expectException(
+        static fn() => $reader->search(['from' => '25/12/2026']),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 20: Case-insensitive default redaction
+|--------------------------------------------------------------------------
+*/
+$tests['Case-insensitive default redaction'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(
+        'security.case_test',
+        null,
+        null,
+        null,
+        null,
+        [],
+        [
+            'Password' => 'secret1',
+            'TOKEN' => 'secret2',
+            'username' => 'john',
+        ]
+    );
+
+    $stmt = $pdo->prepare('SELECT new_values FROM audit_logs WHERE id = ?');
+    $stmt->execute([$id]);
+
+    $data = json_decode($stmt->fetchColumn(), true);
+
+    $check($data['Password'] === '[REDACTED]', 'Capitalized password should be redacted.');
+    $check($data['TOKEN'] === '[REDACTED]', 'Uppercase token should be redacted.');
+    $check($data['username'] === 'john', 'Normal values should remain unchanged.');
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 21: Case-insensitive custom redaction
+|--------------------------------------------------------------------------
+*/
+$tests['Case-insensitive custom redaction'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo, [
+        'redact_keys' => ['private_note'],
+    ]);
+
+    $id = $logger->log(
+        'security.custom_case_test',
+        null,
+        null,
+        null,
+        null,
+        [],
+        [
+            'PRIVATE_NOTE' => 'confidential',
+            'name' => 'John',
+        ]
+    );
+
+    $stmt = $pdo->prepare('SELECT new_values FROM audit_logs WHERE id = ?');
+    $stmt->execute([$id]);
+
+    $data = json_decode($stmt->fetchColumn(), true);
+
+    $check($data['PRIVATE_NOTE'] === '[REDACTED]', 'Uppercase custom key should be redacted.');
+    $check($data['name'] === 'John', 'Normal values should remain unchanged.');
+};
+
 foreach ($tests as $name => $test) {
     try {
         $test();
