@@ -6,35 +6,443 @@ require __DIR__ . '/../src/AuditLogger.php';
 require __DIR__ . '/../src/AuditReader.php';
 
 use Getamesay\AuditTrail\AuditLogger;
+use Getamesay\AuditTrail\AuditReader;
 
 $pdo = new PDO('sqlite::memory:');
-$pdo->exec('CREATE TABLE audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event TEXT NOT NULL, description TEXT NULL, actor_id TEXT NULL,
-    subject_type TEXT NULL, subject_id TEXT NULL, old_values TEXT NULL,
-    new_values TEXT NULL, ip_address TEXT NULL, user_agent TEXT NULL,
-    request_id TEXT NULL, metadata TEXT NULL,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-)');
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-$logger = new AuditLogger($pdo);
-$id = $logger->log(
-    event: 'test.created',
-    description: 'Test event',
-    actorId: 'tester',
-    oldValues: ['password' => 'do-not-store', 'status' => 'old'],
-    newValues: ['status' => 'new']
-);
+$pdo->exec('
+    CREATE TABLE audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event TEXT NOT NULL,
+        description TEXT NULL,
+        actor_id TEXT NULL,
+        subject_type TEXT NULL,
+        subject_id TEXT NULL,
+        old_values TEXT NULL,
+        new_values TEXT NULL,
+        ip_address TEXT NULL,
+        user_agent TEXT NULL,
+        request_id TEXT NULL,
+        metadata TEXT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+');
 
-$row = $pdo->query('SELECT * FROM audit_logs WHERE id = ' . $id)->fetch(PDO::FETCH_ASSOC);
-$new = json_decode($row['new_values'], true);
-$old = json_decode($row['old_values'], true);
+$passed = 0;
 
-if ($id !== 1 || $row['event'] !== 'test.created') {
-    throw new RuntimeException('Basic audit logging test failed.');
+$check = static function (
+    bool $condition,
+    string $message
+): void {
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+};
+
+$expectException = static function (
+    callable $callback,
+    string $exceptionClass
+): void {
+    try {
+        $callback();
+    } catch (Throwable $exception) {
+        if ($exception instanceof $exceptionClass) {
+            return;
+        }
+
+        throw new RuntimeException(
+            'Expected ' . $exceptionClass .
+            ', received ' . get_class($exception)
+        );
+    }
+
+    throw new RuntimeException(
+        'Expected exception was not thrown: ' . $exceptionClass
+    );
+};
+
+$tests = [];
+
+/*
+|--------------------------------------------------------------------------
+| Test 1: Basic audit logging
+|--------------------------------------------------------------------------
+*/
+$tests['Basic audit logging'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(
+        event: ' test.created ',
+        description: 'Test event',
+        actorId: 'tester',
+        subjectType: 'document',
+        subjectId: 'DOC-001'
+    );
+
+    $row = $pdo->query(
+        'SELECT * FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $check($id === 1, 'First audit ID should be 1.');
+    $check($row['event'] === 'test.created', 'Event should be trimmed.');
+    $check($row['actor_id'] === 'tester', 'Actor ID was not stored.');
+    $check($row['subject_type'] === 'document', 'Subject type was not stored.');
+    $check($row['subject_id'] === 'DOC-001', 'Subject ID was not stored.');
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 2: Default sensitive-key redaction
+|--------------------------------------------------------------------------
+*/
+$tests['Default sensitive-key redaction'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(
+        event: 'security.redaction',
+        oldValues: [
+            'password' => 'secret123',
+            'token' => 'abc123',
+            'status' => 'active',
+        ]
+    );
+
+    $row = $pdo->query(
+        'SELECT old_values FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $values = json_decode($row['old_values'], true);
+
+    $check($values['password'] === '[REDACTED]', 'Password was not redacted.');
+    $check($values['token'] === '[REDACTED]', 'Token was not redacted.');
+    $check($values['status'] === 'active', 'Normal values should be preserved.');
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 3: Recursive redaction
+|--------------------------------------------------------------------------
+*/
+$tests['Nested sensitive-data redaction'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(
+        event: 'security.nested',
+        newValues: [
+            'user' => [
+                'name' => 'John',
+                'password' => 'hidden',
+                'credentials' => [
+                    'api_key' => 'private-key',
+                ],
+            ],
+        ]
+    );
+
+    $row = $pdo->query(
+        'SELECT new_values FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $values = json_decode($row['new_values'], true);
+
+    $check(
+        $values['user']['password'] === '[REDACTED]',
+        'Nested password was not redacted.'
+    );
+
+    $check(
+        $values['user']['credentials']['api_key'] === '[REDACTED]',
+        'Deeply nested API key was not redacted.'
+    );
+
+    $check(
+        $values['user']['name'] === 'John',
+        'Non-sensitive nested data should be preserved.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 4: Custom redaction keys
+|--------------------------------------------------------------------------
+*/
+$tests['Custom redaction keys'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo, [
+        'redact_keys' => ['private_code'],
+    ]);
+
+    $id = $logger->log(
+        event: 'security.custom',
+        newValues: [
+            'private_code' => 'ABC-123',
+            'department' => 'Finance',
+        ]
+    );
+
+    $row = $pdo->query(
+        'SELECT new_values FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $values = json_decode($row['new_values'], true);
+
+    $check(
+        $values['private_code'] === '[REDACTED]',
+        'Custom sensitive key was not redacted.'
+    );
+
+    $check(
+        $values['department'] === 'Finance',
+        'Unrelated data should be preserved.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 5: Empty arrays are stored as NULL
+|--------------------------------------------------------------------------
+*/
+$tests['Empty arrays stored as NULL'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(event: 'test.empty');
+
+    $row = $pdo->query(
+        'SELECT old_values, new_values, metadata
+         FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $check($row['old_values'] === null, 'Empty old_values should be NULL.');
+    $check($row['new_values'] === null, 'Empty new_values should be NULL.');
+    $check($row['metadata'] === null, 'Empty metadata should be NULL.');
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 6: Request ID and metadata
+|--------------------------------------------------------------------------
+*/
+$tests['Request ID and metadata storage'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(
+        event: 'request.completed',
+        requestId: 'request-123',
+        metadata: ['module' => 'authentication']
+    );
+
+    $row = $pdo->query(
+        'SELECT request_id, metadata FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $metadata = json_decode($row['metadata'], true);
+
+    $check($row['request_id'] === 'request-123', 'Request ID was not stored.');
+    $check(
+        $metadata['module'] === 'authentication',
+        'Metadata was not stored correctly.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 7: Empty event validation
+|--------------------------------------------------------------------------
+*/
+$tests['Empty event validation'] = static function () use ($pdo, $expectException): void {
+    $logger = new AuditLogger($pdo);
+
+    $expectException(
+        static fn() => $logger->log(event: '   '),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 8: Maximum event length validation
+|--------------------------------------------------------------------------
+*/
+$tests['Event maximum length validation'] = static function () use ($pdo, $expectException): void {
+    $logger = new AuditLogger($pdo);
+
+    $expectException(
+        static fn() => $logger->log(event: str_repeat('A', 101)),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 9: Valid client IP capture
+|--------------------------------------------------------------------------
+*/
+$tests['Valid client IP capture'] = static function () use ($pdo, $check): void {
+    $_SERVER['REMOTE_ADDR'] = '192.168.1.100';
+
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(event: 'network.valid_ip');
+
+    $row = $pdo->query(
+        'SELECT ip_address FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $check(
+        $row['ip_address'] === '192.168.1.100',
+        'Valid client IP was not captured.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 10: Invalid client IP handling
+|--------------------------------------------------------------------------
+*/
+$tests['Invalid client IP handling'] = static function () use ($pdo, $check): void {
+    $_SERVER['REMOTE_ADDR'] = 'not-an-ip-address';
+
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(event: 'network.invalid_ip');
+
+    $row = $pdo->query(
+        'SELECT ip_address FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $check(
+        $row['ip_address'] === null,
+        'Invalid client IP should be stored as NULL.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 11: User-agent length limitation
+|--------------------------------------------------------------------------
+*/
+$tests['User-agent truncation'] = static function () use ($pdo, $check): void {
+    $_SERVER['HTTP_USER_AGENT'] = str_repeat('A', 600);
+
+    $logger = new AuditLogger($pdo);
+
+    $id = $logger->log(event: 'browser.user_agent');
+
+    $row = $pdo->query(
+        'SELECT user_agent FROM audit_logs WHERE id = ' . (int) $id
+    )->fetch(PDO::FETCH_ASSOC);
+
+    $check(
+        mb_strlen($row['user_agent']) === 500,
+        'User-agent should be limited to 500 characters.'
+    );
+
+    unset($_SERVER['HTTP_USER_AGENT']);
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 12: Audit reader filters
+|--------------------------------------------------------------------------
+*/
+$tests['Audit reader filters'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $logger->log(
+        event: 'reader.match',
+        actorId: 'user-100',
+        subjectType: 'invoice'
+    );
+
+    $logger->log(
+        event: 'reader.other',
+        actorId: 'user-200',
+        subjectType: 'invoice'
+    );
+
+    $reader = new AuditReader($pdo);
+
+    $results = $reader->search([
+        'event' => 'reader.match',
+        'actor_id' => 'user-100',
+        'subject_type' => 'invoice',
+    ]);
+
+    $check(count($results) === 1, 'Reader should return one matching record.');
+    $check(
+        $results[0]['event'] === 'reader.match',
+        'Reader returned an incorrect event.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 13: Audit reader pagination
+|--------------------------------------------------------------------------
+*/
+$tests['Audit reader pagination'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $logger->log(event: 'pagination.test', actorId: 'page-1');
+    $logger->log(event: 'pagination.test', actorId: 'page-2');
+    $logger->log(event: 'pagination.test', actorId: 'page-3');
+
+    $reader = new AuditReader($pdo);
+
+    $results = $reader->search(
+        ['event' => 'pagination.test'],
+        limit: 2,
+        offset: 1
+    );
+
+    $check(count($results) === 2, 'Pagination should return two records.');
+    $check(
+        $results[0]['actor_id'] === 'page-2',
+        'Pagination returned an unexpected first record.'
+    );
+    $check(
+        $results[1]['actor_id'] === 'page-1',
+        'Pagination returned an unexpected second record.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 14: Audit reader invalid filters
+|--------------------------------------------------------------------------
+*/
+$tests['Audit reader invalid filters'] = static function () use ($pdo, $expectException): void {
+    $reader = new AuditReader($pdo);
+
+    $expectException(
+        static fn() => $reader->search(['unknown_field' => 'value']),
+        InvalidArgumentException::class
+    );
+
+    $expectException(
+        static fn() => $reader->search(['event' => ['invalid']]),
+        InvalidArgumentException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Run all tests
+|--------------------------------------------------------------------------
+*/
+foreach ($tests as $name => $test) {
+    try {
+        $test();
+        $passed++;
+
+        echo "[PASS] {$name}" . PHP_EOL;
+    } catch (Throwable $exception) {
+        echo "[FAIL] {$name}" . PHP_EOL;
+        echo $exception->getMessage() . PHP_EOL;
+
+        exit(1);
+    }
 }
-if (($old['password'] ?? null) !== '[REDACTED]' || ($new['status'] ?? null) !== 'new') {
-    throw new RuntimeException('Redaction test failed.');
-}
 
-echo "All basic tests passed." . PHP_EOL;
+echo PHP_EOL;
+echo "All {$passed} audit tests passed." . PHP_EOL;

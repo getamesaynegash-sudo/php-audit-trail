@@ -46,3 +46,6 @@ Homestead.json
 .phpactor.json
 auth.json
 >>>>>>> origin/main
+
+# Local PHP error logs
+/error_log
