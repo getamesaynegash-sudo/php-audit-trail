@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    event VARCHAR(100) NOT NULL,
+    description VARCHAR(255) NULL,
+    actor_id VARCHAR(100) NULL,
+    subject_type VARCHAR(100) NULL,
+    subject_id VARCHAR(100) NULL,
+    old_values JSON NULL,
+    new_values JSON NULL,
+    ip_address VARCHAR(45) NULL,
+    user_agent VARCHAR(500) NULL,
+    request_id CHAR(36) NULL,
+    metadata JSON NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    INDEX idx_audit_created_at (created_at),
+    INDEX idx_audit_event_created (event, created_at),
+    INDEX idx_audit_actor_created (actor_id, created_at),
+    INDEX idx_audit_subject (subject_type, subject_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,0 +1,25 @@
+{
+  "name": "getamesaynegash/php-audit-trail",
+  "description": "A lightweight PHP audit trail library for MySQL and PDO applications.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": "^8.1",
+    "ext-pdo": "*",
+    "ext-json": "*",
+    "ext-mbstring": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "Getamesay\\AuditTrail\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Getamesay\\AuditTrail\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "php tests/run.php"
+  }
+}
