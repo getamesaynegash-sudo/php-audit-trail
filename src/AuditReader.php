@@ -21,6 +21,10 @@ final class AuditReader
 
     public function __construct(private readonly PDO $pdo)
     {
+        $this->pdo->setAttribute(
+            PDO::ATTR_ERRMODE,
+            PDO::ERRMODE_EXCEPTION
+        );
     }
 
     /**

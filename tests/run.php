@@ -700,6 +700,97 @@ $tests['Cyclic array references rejected safely'] = static function () use ($pdo
     );
 };
 
+
+/*
+|--------------------------------------------------------------------------
+| Test 25: Logger database failures
+|--------------------------------------------------------------------------
+*/
+$tests['Logger database failures throw PDOException'] = static function () use ($expectException): void {
+    $brokenPdo = new PDO('sqlite::memory:');
+    $brokenPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+
+    $logger = new AuditLogger($brokenPdo);
+
+    $expectException(
+        static fn() => $logger->log(event: 'database.failure'),
+        PDOException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 26: Reader database failures
+|--------------------------------------------------------------------------
+*/
+$tests['Reader database failures throw PDOException'] = static function () use ($expectException): void {
+    $brokenPdo = new PDO('sqlite::memory:');
+    $brokenPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+
+    $reader = new AuditReader($brokenPdo);
+
+    $expectException(
+        static fn() => $reader->search(),
+        PDOException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 27: Invalid UTF-8 JSON encoding
+|--------------------------------------------------------------------------
+*/
+$tests['Invalid UTF-8 data throws JsonException'] = static function () use ($pdo, $expectException): void {
+    $logger = new AuditLogger($pdo);
+
+    $expectException(
+        static fn() => $logger->log(
+            event: 'json.invalid_utf8',
+            newValues: [
+                'invalid_text' => "\xB1\x31",
+            ]
+        ),
+        JsonException::class
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 28: Failed JSON encoding does not insert a record
+|--------------------------------------------------------------------------
+*/
+$tests['Failed JSON encoding does not insert an audit record'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $before = (int) $pdo->query(
+        'SELECT COUNT(*) FROM audit_logs'
+    )->fetchColumn();
+
+    try {
+        $logger->log(
+            event: 'json.failed_insert',
+            newValues: [
+                'invalid_text' => "\xB1\x31",
+            ]
+        );
+
+        throw new RuntimeException(
+            'Expected JSON encoding to fail.'
+        );
+    } catch (JsonException) {
+        // Expected: encoding failed before the database insert.
+    }
+
+    $after = (int) $pdo->query(
+        'SELECT COUNT(*) FROM audit_logs'
+    )->fetchColumn();
+
+    $check(
+        $before === $after,
+        'A record was inserted despite JSON encoding failure.'
+    );
+};
+
 foreach ($tests as $name => $test) {
     try {
         $test();
