@@ -580,6 +580,126 @@ $tests['Case-insensitive custom redaction'] = static function () use ($pdo, $che
     $check($data['name'] === 'John', 'Normal values should remain unchanged.');
 };
 
+
+/*
+|--------------------------------------------------------------------------
+| Test 22: Nested object sensitive-data redaction
+|--------------------------------------------------------------------------
+*/
+$tests['Nested object sensitive-data redaction'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo);
+
+    $profile = new stdClass();
+    $profile->name = 'John';
+    $profile->Password = 'TEST_PASSWORD_123';
+
+    $profile->credentials = new stdClass();
+    $profile->credentials->access_token = 'TEST_TOKEN_456';
+
+    $id = $logger->log(
+        event: 'security.object_redaction',
+        newValues: [
+            'user' => $profile,
+            'items' => [
+                (object) [
+                    'description' => 'Sample item',
+                    'secret' => 'TEST_SECRET_789',
+                ],
+            ],
+        ]
+    );
+
+    $stmt = $pdo->prepare('SELECT new_values FROM audit_logs WHERE id = ?');
+    $stmt->execute([$id]);
+
+    $data = json_decode($stmt->fetchColumn(), true);
+
+    $check(
+        $data['user']['Password'] === '[REDACTED]',
+        'Sensitive property on nested object was not redacted.'
+    );
+
+    $check(
+        $data['user']['credentials']['access_token'] === '[REDACTED]',
+        'Sensitive property on deeply nested object was not redacted.'
+    );
+
+    $check(
+        $data['items'][0]['secret'] === '[REDACTED]',
+        'Sensitive property on object inside an array was not redacted.'
+    );
+
+    $check(
+        $data['user']['name'] === 'John'
+        && $data['items'][0]['description'] === 'Sample item',
+        'Non-sensitive object properties should be preserved.'
+    );
+
+    $check(
+        $profile->Password === 'TEST_PASSWORD_123',
+        'Redaction must not modify the original object.'
+    );
+};
+
+/*
+|--------------------------------------------------------------------------
+| Test 23: Custom redaction keys inside objects
+|--------------------------------------------------------------------------
+*/
+$tests['Custom redaction keys inside objects'] = static function () use ($pdo, $check): void {
+    $logger = new AuditLogger($pdo, [
+        'redact_keys' => ['private_note'],
+    ]);
+
+    $details = (object) [
+        'PRIVATE_NOTE' => 'TEST_PRIVATE_NOTE',
+        'department' => 'Finance',
+    ];
+
+    $id = $logger->log(
+        event: 'security.object_custom_redaction',
+        newValues: [
+            'details' => $details,
+        ]
+    );
+
+    $stmt = $pdo->prepare('SELECT new_values FROM audit_logs WHERE id = ?');
+    $stmt->execute([$id]);
+
+    $data = json_decode($stmt->fetchColumn(), true);
+
+    $check(
+        $data['details']['PRIVATE_NOTE'] === '[REDACTED]',
+        'Custom sensitive property inside an object was not redacted.'
+    );
+
+    $check(
+        $data['details']['department'] === 'Finance',
+        'Non-sensitive object property should be preserved.'
+    );
+};
+
+
+/*
+|--------------------------------------------------------------------------
+| Test 24: Cyclic array references rejected safely
+|--------------------------------------------------------------------------
+*/
+$tests['Cyclic array references rejected safely'] = static function () use ($pdo, $expectException): void {
+    $logger = new AuditLogger($pdo);
+
+    $recursive = [];
+    $recursive['self'] = &$recursive;
+
+    $expectException(
+        static fn() => $logger->log(
+            event: 'security.cyclic_array',
+            newValues: ['data' => $recursive]
+        ),
+        InvalidArgumentException::class
+    );
+};
+
 foreach ($tests as $name => $test) {
     try {
         $test();

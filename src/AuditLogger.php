@@ -6,7 +6,10 @@ namespace Getamesay\AuditTrail;
 
 use JsonException;
 use PDO;
+use ReflectionReference;
 use InvalidArgumentException;
+use SplObjectStorage;
+use stdClass;
 
 final class AuditLogger
 {
@@ -87,6 +90,8 @@ final class AuditLogger
     /**
      * Redact configured sensitive keys recursively.
      *
+     * Supports arrays and objects with public properties.
+     * Object properties are copied before redaction.
      * Key matching is case-insensitive.
      */
     private function redact(array $values): array
@@ -117,22 +122,128 @@ final class AuditLogger
             }
         }
 
+        $activeArrayReferences = [];
+
+        return $this->sanitizeArray(
+            $values,
+            $blockedKeys,
+            new SplObjectStorage(),
+            $activeArrayReferences
+        );
+    }
+
+    /**
+     * Recursively sanitize an array.
+     */
+    private function sanitizeArray(
+        array $values,
+        array $blockedKeys,
+        SplObjectStorage $activeObjects,
+        array &$activeArrayReferences
+    ): array {
         $clean = [];
 
         foreach ($values as $key => $value) {
+            $reference = ReflectionReference::fromArrayElement($values, $key);
+            $referenceId = $reference === null
+                ? null
+                : bin2hex($reference->getId());
+
             if (
-                is_string($key) &&
-                isset($blockedKeys[strtolower($key)])
+                $referenceId !== null &&
+                isset($activeArrayReferences[$referenceId])
             ) {
-                $clean[$key] = '[REDACTED]';
-            } elseif (is_array($value)) {
-                $clean[$key] = $this->redact($value);
-            } else {
-                $clean[$key] = $value;
+                throw new InvalidArgumentException(
+                    'Cyclic array references cannot be stored in audit data.'
+                );
+            }
+
+            if ($referenceId !== null) {
+                $activeArrayReferences[$referenceId] = true;
+            }
+
+            try {
+                if (
+                    is_string($key) &&
+                    isset($blockedKeys[strtolower($key)])
+                ) {
+                    $clean[$key] = '[REDACTED]';
+                } else {
+                    $clean[$key] = $this->sanitizeValue(
+                        $value,
+                        $blockedKeys,
+                        $activeObjects,
+                        $activeArrayReferences
+                    );
+                }
+            } finally {
+                if ($referenceId !== null) {
+                    unset($activeArrayReferences[$referenceId]);
+                }
             }
         }
 
         return $clean;
+    }
+
+    /**
+     * Sanitize nested arrays and objects.
+     */
+    private function sanitizeValue(
+        mixed $value,
+        array $blockedKeys,
+        SplObjectStorage $activeObjects,
+        array &$activeArrayReferences
+    ): mixed {
+        if (is_array($value)) {
+            return $this->sanitizeArray(
+                $value,
+                $blockedKeys,
+                $activeObjects,
+                $activeArrayReferences
+            );
+        }
+
+        if (!is_object($value)) {
+            return $value;
+        }
+
+        if ($activeObjects->contains($value)) {
+            throw new InvalidArgumentException(
+                'Cyclic object references cannot be stored in audit data.'
+            );
+        }
+
+        $properties = get_object_vars($value);
+
+        if ($properties === [] && !$value instanceof stdClass) {
+            throw new InvalidArgumentException(
+                'Objects without public properties are not supported in audit data.'
+            );
+        }
+
+        $activeObjects->attach($value);
+
+        try {
+            $clean = new stdClass();
+
+            foreach ($properties as $key => $propertyValue) {
+                if (isset($blockedKeys[strtolower((string) $key)])) {
+                    $clean->{$key} = '[REDACTED]';
+                } else {
+                    $clean->{$key} = $this->sanitizeValue(
+                        $propertyValue,
+                        $blockedKeys,
+                        $activeObjects,
+                        $activeArrayReferences
+                    );
+                }
+            }
+
+            return $clean;
+        } finally {
+            $activeObjects->detach($value);
+        }
     }
 
     private function clientIp(): ?string
