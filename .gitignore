@@ -2,50 +2,22 @@
 /.env
 /.env.*
 !.env.example
+
 composer.phar
 .DS_Store
 Thumbs.db
+
 .phpunit.cache/
-.phpunit.result.cache/vendor/
-<<<<<<< HEAD
-/.env
-.phpunit.cache/
-.DS_Store
-Thumbs.db
-composer.lock
-composer.lock
-=======
+/.phpunit.result.cache
+
 node_modules/
 npm-debug.log
 yarn-error.log
 
-# Laravel 4 specific
-bootstrap/compiled.php
-app/storage/
-
-# Laravel 5 & Lumen specific
-public/storage
-public/hot
-
-# Laravel 5 & Lumen specific with changed public path
-public_html/storage
-public_html/hot
-
-storage/*.key
-.env
-Homestead.yaml
-Homestead.json
-/.vagrant
-.phpunit.result.cache
-/.phpunit.cache
-
-/public/build
-/storage/pail
-.env.backup
-.env.production
-.phpactor.json
-auth.json
->>>>>>> origin/main
-
 # Local PHP error logs
 /error_log
+
+# Local test configuration and credentials
+.env.test
+.env.testing
+auth.json
